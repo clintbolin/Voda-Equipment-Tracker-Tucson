@@ -1725,6 +1725,38 @@ async function doSupSync(fn){
 function logSupply(action, p, qty, before, after, ref){
   supplyLog.push({ts:new Date().toISOString(), action, productId:p.id, name:p.name, qty, before, after, who:supWho||'', ref:ref||''});
 }
+// ---- weekly check status: "count done, no order this week" ----
+function localDay(ts){ const d=new Date(ts); if(isNaN(d)) return String(ts).slice(0,10); const p=n=>String(n).padStart(2,'0'); return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`; } // show the shop's local date, not UTC
+function lastLogTs(action){ return supplyLog.filter(l=>l.action===action).map(l=>String(l.ts)).sort().pop()||''; }
+function weekCheck(){
+  const lastCount = lastLogTs('count');
+  const marks = supplyLog.filter(l=>l.action==='noorder'||l.action==='noorder_undo').sort((a,b)=>String(a.ts).localeCompare(String(b.ts)));
+  const last = marks[marks.length-1];
+  const noOrder = !!(last && last.action==='noorder' && String(last.ts) >= lastCount);
+  const lastOrder = orders.map(o=>String(o.createdAt||'')).sort().pop()||'';
+  const countLog = supplyLog.filter(l=>l.action==='count').sort((a,b)=>String(a.ts).localeCompare(String(b.ts))).pop();
+  return {noOrder, noOrderBy:last&&last.who||'', noOrderTs:last&&last.ts||'', lastCount, lastCountBy:countLog&&countLog.who||'', lastOrder};
+}
+async function markNoOrder(){
+  if(!supWho.trim()){ const n=prompt('Your name?'); if(!n||!n.trim()) return; supWho=n.trim(); try{localStorage.setItem('voda-sup-who',supWho)}catch(e){} }
+  const ok = await supMutate(()=>{ logSupply('noorder',{id:'',name:'Weekly check'},0,0,0,''); });
+  if(ok){ renderSupplies(); showToast('Saved — count done, no order this week'); }
+}
+async function undoNoOrder(){
+  const ok = await supMutate(()=>{ logSupply('noorder_undo',{id:'',name:'Weekly check'},0,0,0,''); });
+  if(ok){ renderSupplies(); showToast('Undone'); }
+}
+function weekCheckCard(){
+  const w=weekCheck();
+  const d=ts=>ts?fmtDate(localDay(ts)):'';
+  if(w.noOrder){
+    return `<div class="banner" style="background:#E3F6EA;border-color:#B7E3C6;color:#1E6B3F;margin-bottom:10px;"><span>✓ <b>Count done ${d(w.lastCount)||d(w.noOrderTs)} — no order this week</b>${w.noOrderBy?' · '+escapeHtml(w.noOrderBy):''}</span><button onclick="undoNoOrder()">Undo</button></div>`;
+  }
+  const bits=[];
+  if(w.lastCount) bits.push(`Last count: <b>${d(w.lastCount)}</b>${w.lastCountBy?' by '+escapeHtml(w.lastCountBy):''}`);
+  bits.push(w.lastOrder?`Last order: <b>${d(w.lastOrder)}</b>`:'No orders placed yet');
+  return `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;"><div class="hint" style="flex:1;min-width:180px;">${bits.join(' · ')}</div><button class="export-btn" onclick="markNoOrder()">No order this week</button></div>`;
+}
 function avgWeeklyUse(p){
   const c = supplyLog.filter(l=>l.productId===p.id && l.action==='count').sort((a,b)=>String(a.ts).localeCompare(String(b.ts)));
   if(c.length<2) return null;
@@ -1753,7 +1785,7 @@ function orderRows(){
 function renderSupplies(){
   renderSupplyBanner();
   const el = document.getElementById('supBody'); if(!el) return;
-  document.getElementById('supBanner').innerHTML = (backendSupportsSupplies ? '' : '__X__') + `<div class="hint" style="text-align:right;font-size:10px;opacity:.6;">App version 11/19-B · orders + tax</div>`;
+  document.getElementById('supBanner').innerHTML = (backendSupportsSupplies ? '' : '__X__') + `<div class="hint" style="text-align:right;font-size:10px;opacity:.6;">App version 12/01-B · orders + tax</div>`;
   if(!backendSupportsSupplies) document.getElementById('supBanner').innerHTML = document.getElementById('supBanner').innerHTML.replace('__X__',
     `<div class="job-alert red"><b class="h">Supplies can't save yet</b>Your Google Sheets script needs the Supplies update. Follow the update steps, then reload this app.</div>`);
   const nOrder = products.filter(needsOrder).length;
@@ -1788,7 +1820,7 @@ function renderOrderTab(){
   const byVendor = {};
   rows.forEach(r=>{ const v=r.p.vendor||'No vendor'; (byVendor[v]=byVendor[v]||[]).push(r); });
   const total = selected.reduce((t,r)=>t+lineCost(r.p,r.qty),0);
-  let html = (orders.length ? ordersSectionHTML('order') : '') + `<div class="section-title" style="margin-top:14px;">New order</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:center;">
+  let html = weekCheckCard() + (orders.length ? ordersSectionHTML('order') : '') + `<div class="section-title" style="margin-top:14px;">New order</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:center;">
       <label style="font-size:12.5px;display:flex;align-items:center;gap:6px;"><input type="checkbox" ${orderShowAll?'checked':''} onchange="orderShowAll=this.checked;renderSupplies()"> Show all products</label>
     </div>${supSearchBox()}`;
   if(!rows.length) html += `<div class="empty" style="padding:24px;"><div>Nothing needs ordering right now ✓</div><div class="hint" style="margin-top:6px;">Items show up here when what you have (plus what's on order) drops to the reorder point.</div></div>`;
@@ -2003,7 +2035,7 @@ function renderProductsTab(){
         <div class="snap-ids">${fmtQty(p.onHand)} ${escapeHtml(p.unit)} on hand · par ${fmtQty(p.par)} · reorder at ${fmtQty(p.reorderPoint)}${p.cost?' · '+fmtMoney(p.cost):''}</div></div>`).join('')+`</div>`;
   });
   const recent = supplyLog.slice(-20).reverse();
-  if(recent.length) html += `<div class="section-title" style="margin-top:14px;">Recent supply activity</div><div class="snap-card">`+recent.map(l=>`<div class="snap-line" style="cursor:default;"><div class="snap-loc" style="flex-basis:70px;font-size:11.5px;">${fmtDate(String(l.ts).slice(0,10))}</div><div class="snap-ids">${escapeHtml({receive:'Received',count:'Counted',order:'Ordered'}[l.action]||l.action)} <b>${escapeHtml(l.name||'')}</b> — ${fmtQty(numOr(l.qty,0))}${l.action==='count'?` (expected ${fmtQty(numOr(l.before,0))})`:''}${l.who?' · '+escapeHtml(l.who):''}${l.ref?' · '+escapeHtml(l.ref):''}</div></div>`).join('')+`</div>`;
+  if(recent.length) html += `<div class="section-title" style="margin-top:14px;">Recent supply activity</div><div class="snap-card">`+recent.map(l=>`<div class="snap-line" style="cursor:default;"><div class="snap-loc" style="flex-basis:70px;font-size:11.5px;">${fmtDate(localDay(l.ts))}</div><div class="snap-ids">${escapeHtml({receive:'Received',count:'Counted',order:'Ordered',cancel:'Cancelled order for',noorder:'No order this week',noorder_undo:'Undid “no order this week”'}[l.action]||l.action)} ${(l.action==='noorder'||l.action==='noorder_undo')?'':`<b>${escapeHtml(l.name||'')}</b> — ${fmtQty(numOr(l.qty,0))}`}${l.action==='count'?` (expected ${fmtQty(numOr(l.before,0))})`:''}${l.who?' · '+escapeHtml(l.who):''}${l.ref?' · '+escapeHtml(l.ref):''}</div></div>`).join('')+`</div>`;
   return html;
 }
 function updPerItem(){
@@ -2491,7 +2523,9 @@ function renderSupplyBanner(){
   const need=products.filter(needsOrder).length;
   const open=orders.filter(o=>o.status==='open');
   let parts=[];
-  if(need) parts.push(`<b>${need}</b> suppl${need===1?'y needs':'ies need'} ordering`);
+  const wk=weekCheck();
+  if(need && wk.noOrder) parts.push(`counted ${fmtDate(localDay(wk.lastCount))} — no order this week`);
+  else if(need) parts.push(`<b>${need}</b> suppl${need===1?'y needs':'ies need'} ordering`);
   if(open.length){
     const oldest=open.map(o=>o.createdAt.slice(0,10)).sort()[0]; const days=Math.max(0,Math.round((new Date(todayStr())-new Date(oldest))/86400000));
     parts.push(`<b>${open.length}</b> order${open.length===1?'':'s'} waiting to arrive${days>0?` (oldest placed ${days} day${days===1?'':'s'} ago)`:''}`);
